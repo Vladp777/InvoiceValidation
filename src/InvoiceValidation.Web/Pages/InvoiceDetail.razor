@@ -1,0 +1,225 @@
+@inject WorkspaceClient Api
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<button class="text" @onclick="Back">← До реєстру</button>
+<header><div><h1>@(invoice?.InvoiceNumber ?? Row.Name)</h1><small>@Row.Name · @Row.CreatedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</small></div>
+<div class="actions">
+    <a class="button" href="@($"api/{root}/original")" download>↓ Оригінал</a>
+    <button @onclick="Reload">Оновити</button>
+    @if (latest?.State == "Failed" && Scope.Permissions.Contains("RetryProcessing"))
+    {
+        <button class="primary" disabled="@busy" @onclick="Retry">Повторити обробку</button>
+    }
+</div></header>
+@if (error != null) { <p class="error" role="alert">@error</p> }
+@if (report?.Synthetic == true) { <p class="notice">Тестові реквізити. Це синтетичний приклад.</p> }
+@if (latest?.State is "Queued" or "Running" or "Failed")
+{
+    <p class="notice">@Label(latest.State) · Спроба @latest.Attempt @latest.ErrorCode</p>
+}
+<div class="split">
+    <section class="panel viewer">
+        <div class="subhead">Оригінал <small>@Row.Name</small></div>
+        @if (preview != null && pdf) { <iframe src="@preview" title="Оригінал рахунка"></iframe> }
+        else if (preview != null) { <img src="@preview" alt="Оригінал рахунка"/> }
+        else { <p class="pad">@previewMessage</p> }
+    </section>
+    <section class="panel detail">
+        <div class="tabs">
+            @foreach (var t in tabs)
+            {
+                <button class="@(tab == t ? "chosen" : "")" @onclick="() => tab = t">@t</button>
+            }
+        </div>
+        @if (tab == tabs[0])
+        {
+            @if (invoice != null && version != null)
+            {
+                <div class="subhead">Версія @version.Number · @Label(version.Source)
+                    @if (version.Id == history?.Versions.FirstOrDefault()?.Id && Scope.Permissions.Contains("Correct"))
+                    {
+                        <button @onclick="Toggle">@(editing ? "Скасувати" : "Редагувати")</button>
+                    }
+                </div>
+                @if (prefilled)
+                {
+                    <p class="notice">Чернетка OCR. Порожні поля сум заповнено за підказками. Звірте їх з оригіналом. До збереження перевірки стосуються початкової версії.</p>
+                }
+                else if (version.Suggestions.Length > 1)
+                {
+                    <p class="notice">Підказки розраховані разом. Перевірте всі три суми перед збереженням.</p>
+                }
+                @foreach (var suggestion in version.Suggestions)
+                {
+                    <article>
+                        <b>Підказка OCR · @(suggestion.Path switch { "Net" => "Нетто", "Tax" => "ПДВ", _ => "Брутто" })</b>
+                        <p>@suggestion.Raw → @Num(suggestion.Value)</p>
+                        <small>@suggestion.Reason · Оцінка @Num(suggestion.Score) з 1. Звірте з оригіналом.</small>
+                        @if (editing)
+                        {
+                            <button disabled="@busy" @onclick="() => ApplySuggestion(suggestion)">Підставити в чернетку</button>
+                        }
+                    </article>
+                }
+                <InvoiceEditor Model="invoice" Editable="editing"/>
+                @if (editing)
+                {
+                    <button class="primary" disabled="@busy" @onclick="Save">Зберегти та перевірити</button>
+                }
+                @if (version.Fields.Length > 0)
+                {
+                    <details><summary>Джерела полів · @version.Fields.Length</summary>
+                    @foreach (var f in version.Fields)
+                    {
+                        <p><b>@f.Path</b> · @Label(f.State) @f.Confidence?.ToString("P0")<small>@f.Raw</small></p>
+                    }</details>
+                }
+            }
+            else { <p>Реквізити з’являться після обробки.</p> }
+        }
+        else if (tab == tabs[1])
+        {
+            @if (report != null)
+            {
+                <div class="subhead"><span class="pill @report.Status">@Label(report.Status)</span><small>Версія @report.VersionNo · Профіль @report.ProfileVersion</small></div>
+                @foreach (var rule in report.Results)
+                {
+                    <article><div class="subhead"><b>@rule.RuleCode · @rule.FieldPath</b><span class="pill @rule.Outcome">@Label(rule.Outcome)</span></div>
+                        <p>@rule.Message</p>
+                        @if (rule.Tolerance != null)
+                        { <small>Факт @Num(rule.Actual) · Очікується @Num(rule.Expected) · Δ @Num(rule.Delta) · Допуск @Num(rule.Tolerance)</small> }
+                    </article>
+                }
+            }
+            else { <p>Для поточної версії ще немає результатів.</p> }
+        }
+        else if (tab == tabs[2])
+        {
+            @if (report?.SearchComplete == false) { <p class="notice">Пошук неповний. Бракує даних для зіставлення.</p> }
+            @if (report == null) { <p>Очікуємо результатів перевірки.</p> }
+            else if (report.Candidates.Length == 0) { <p>Кандидатів не знайдено.</p> }
+            @foreach (var candidate in report?.Candidates ?? [])
+            {
+                <article>
+                    <b>@Label(candidate.Decision)</b>
+                    <p>Схожість номера @candidate.NumberSimilarity?.ToString("P1") · Відстань @candidate.NumberDistance</p>
+                    <small>Схожість постачальника @(candidate.SupplierSimilarity?.ToString("P1") ?? "—")</small>
+                    @if (candidate.OtherDocumentId != Guid.Empty)
+                    {
+                        <a href="@($"api/scopes/{Scope.Id}/documents/{candidate.OtherDocumentId}/original")" download>Завантажити інший оригінал</a>
+                    }
+                    @if (!candidate.IsCurrent) { <p>Потрібен повторний пошук.</p> }
+                    else if (candidate.Decision == "Pending" && Scope.Permissions.Contains("DecideDuplicate"))
+                    {
+                        <div class="actions"><button disabled="@busy" @onclick="() => Decide(candidate, true)">Підтвердити</button>
+                        <button disabled="@busy" @onclick="() => Decide(candidate, false)">Відхилити</button></div>
+                    }
+                </article>
+            }
+        }
+        else
+        {
+            <h3>Версії реквізитів</h3>
+            @foreach (var v in history?.Versions ?? [])
+            {
+                <article><button class="text" @onclick="() => Select(v)">Версія @v.Number · @Label(v.Source) →</button>
+                    <small>@v.CreatedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss")</small></article>
+            }
+            <h3>Обробка</h3>
+            @foreach (var job in history?.Jobs ?? [])
+            {
+                <article>@Label(job.State) · Спроба @job.Attempt @job.ErrorCode<small>@job.CreatedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss")</small></article>
+            }
+        }
+    </section>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public ScopeDto Scope { get; set; } = null!;
+    [Parameter, EditorRequired] public InvoiceRow Row { get; set; } = null!;
+    [Parameter] public EventCallback Back { get; set; }
+    [Parameter] public EventCallback<InvoiceRow> Open { get; set; }
+    static readonly string[] tabs = ["Реквізити","Перевірки","Дублікати","Історія"];
+    string tab = tabs[0];
+    string root => $"scopes/{Scope.Id}/documents/{Row.Id}";
+    string? error, preview;
+    string previewMessage = "Відкриваємо оригінал…";
+    bool pdf, busy, editing, disposed, prefilled;
+    HistoryDto? history;
+    JobEventDto? latest => history?.Jobs.FirstOrDefault();
+    ValidationReportDto? report;
+    VersionDto? version;
+    InvoiceForm? invoice;
+    static string Num(decimal? x) => x?.ToString("0.######") ?? "—";
+    protected override async Task OnInitializedAsync()
+    {
+        await Reload();
+        _ = Poll();
+        try
+        {
+            var file = await JS.InvokeAsync<string[]>("invoicePreview", "api/" + root + "/original");
+            if (disposed) await JS.InvokeVoidAsync("URL.revokeObjectURL", file[0]);
+            else { preview = file[0]; pdf = file[1] == "application/pdf"; }
+        }
+        catch { previewMessage = "Не вдалося відкрити оригінал."; }
+    }
+    async Task Poll()
+    {
+        while (!disposed)
+        {
+            await Task.Delay(1800);
+            if (disposed) return;
+            if (!editing && !busy && latest?.State is "Queued" or "Running")
+            { await Reload(); StateHasChanged(); }
+        }
+    }
+    void Select(VersionDto v) { ShowVersion(v); tab = tabs[0]; }
+    void ShowVersion(VersionDto? v)
+    {
+        editing = false;
+        version = v;
+        invoice = v?.Invoice.CreateDraft(v.Suggestions);
+        prefilled = v != null && (invoice!.Net != v.Invoice.Net ||
+            invoice.Tax != v.Invoice.Tax || invoice.Gross != v.Invoice.Gross);
+    }
+    async Task Reload()
+    {
+        try
+        {
+            error = null;
+            history = await Api.Get<HistoryDto>(root + "/history");
+            report = await Api.Get<ValidationReportDto>(root + "/validation");
+            ShowVersion(history?.Versions.FirstOrDefault());
+        }
+        catch (Exception ex) { error = ex.Message; }
+    }
+    void ApplySuggestion(SuggestionDto s)
+    {
+        if (!editing || invoice == null) return;
+        switch (s.Path)
+        {
+            case "Net": invoice.Net = s.Value; break;
+            case "Tax": invoice.Tax = s.Value; break;
+            case "Gross": invoice.Gross = s.Value; break;
+        }
+    }
+    async Task Toggle() { if (editing) await Reload(); else editing = true; }
+    async Task Act(string path, object? body = null)
+    {
+        busy = true;
+        try { await Api.Post(path, body); await Reload(); }
+        catch (Exception ex) { error = ex.Message; }
+        finally { busy = false; }
+    }
+    Task Save() => Act(root + "/corrections", new CorrectionDto(version!.Id, invoice!));
+    Task Retry() => Act($"scopes/{Scope.Id}/jobs/{latest!.Id}/retry");
+    Task Decide(CandidateDto c, bool yes) => Act($"scopes/{Scope.Id}/duplicates/{c.Id}/decision",
+        new DuplicateDecisionRequest(yes ? "Confirmed" : "Dismissed"));
+    public async ValueTask DisposeAsync()
+    {
+        disposed = true;
+        if (preview != null) await JS.InvokeVoidAsync("URL.revokeObjectURL", preview);
+    }
+}
+

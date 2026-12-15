@@ -1,0 +1,78 @@
+@inject WorkspaceClient Api
+<header><div><div class="eyebrow">НАЛАШТУВАННЯ ОБЛАСТІ</div><h1>Керування</h1></div></header>
+@if (message != null) { <p class="@(failed ? "error" : "notice")" role="status">@message</p> }
+<div class="split">
+<section class="panel pad">
+<h2>Профіль правил <small>v@profile.Version</small></h2>
+<form @onsubmit="Save" @onsubmit:preventDefault>
+<div class="grid">
+<label>Грошовий допуск<input type="number" step="any" @bind="profile.AbsoluteTolerance"/></label>
+<label>Різниця брутто<input type="number" step="any" @bind="profile.GrossTolerance"/></label>
+<label>Схожість номера (0–1)<input type="number" step="any" @bind="profile.NumberThreshold"/></label>
+<label>Схожість назви (0–1)<input type="number" step="any" @bind="profile.SupplierThreshold"/></label>
+<label>Різниця дат, днів<input type="number" step="any" @bind="profile.DateToleranceDays"/></label>
+<label>Категорії ПДВ за ставкою<input  @bind="profile.RateCategories"/></label>
+</div>
+<label>Обов’язкові поля<textarea @bind="profile.RequiredFields" rows="3"></textarea></label>
+<label>Ціна без ПДВ до коригувань<select @bind="price"><option value="">Невідомо</option><option value="true">Так</option><option value="false">Ні</option></select></label>
+<label class="check"><input type="checkbox" @bind="profile.IgnoreNumberCase"/>Ігнорувати регістр номера</label>
+<button class="primary" disabled="@busy">Створити версію профілю</button>
+</form></section>
+<section class="panel pad">
+<h2>Доступ користувачів</h2>
+@foreach (var member in members)
+{
+    <article class="subhead"><div><b>@member.UserName</b><small>@Label(member.Role)</small></div>
+        <button disabled="@busy" @onclick="() => Remove(member)">Відкликати</button>
+    </article>
+}
+<h3>Призначити роль</h3>
+<form @onsubmit="Add" @onsubmit:preventDefault>
+<div class="grid"><label>Логін<input required @bind="account.UserName" autocomplete="off"/></label>
+<label>Роль<select @bind="account.Role">
+@foreach (var role in new[] { "Operator", "Controller", "Administrator" }) { <option value="@role">@Label(role)</option> }
+</select></label></div>
+<label>Пароль лише для нового користувача<input type="password" autocomplete="new-password" @bind="account.Password"/></label>
+<small>Щонайменше 6 символів, великі й малі латинські літери, цифра та спеціальний символ.</small>
+<button class="primary" disabled="@busy">Призначити роль</button>
+</form></section>
+</div>
+@code {
+    [Parameter, EditorRequired] public ScopeDto Scope { get; set; } = null!;
+    string root => $"scopes/{Scope.Id}/";
+    GrantDto[] members = [];
+    ProfileForm profile = new();
+    AccountForm account = new();
+    string price = "";
+    string? message;
+    bool failed, busy;
+    protected override async Task OnInitializedAsync()
+    {
+        try { await Load(); } catch (Exception ex) { failed = true; message = ex.Message; }
+    }
+    async Task Load()
+    {
+        profile = (await Api.Get<ProfileForm>(root + "profile"))!;
+        price = profile.NetPriceBeforeAdjustments?.ToString().ToLowerInvariant() ?? "";
+        members = (await Api.Get<GrantDto[]>(root + "members"))!;
+    }
+    async Task Submit(string path, object data)
+    {
+        busy = true;
+        try
+        {
+            await Api.Post(root + path, data);
+            await Load();
+            failed = false; message = "Зміни збережено."; account = new();
+        }
+        catch (Exception ex) { failed = true; message = ex.Message; }
+        finally { busy = false; account.Password = null; }
+    }
+    Task Save()
+    {
+        profile.NetPriceBeforeAdjustments = bool.TryParse(price, out var b) ? b : null;
+        return Submit("profile", profile);
+    }
+    Task Add() => Submit("members", account);
+    Task Remove(GrantDto grant) => Submit("members/revoke", grant);
+}

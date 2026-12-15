@@ -1,0 +1,112 @@
+@page "/"
+@inject WorkspaceClient Api
+@implements IDisposable
+
+<PageTitle>Верифікація рахунків · InvoiceValidation</PageTitle>
+@if (loading)
+{
+    <main class="waiting">Перевіряємо сесію…</main>
+}
+else if (session is null)
+{
+    <main class="login">
+        <section class="intro">
+            <div class="brand"><span class="logo">✓</span>InvoiceValidation</div>
+            <div class="art" aria-hidden="true">
+                <div class="sheet back"></div><div class="sheet"><div class="lines"><i></i><i></i><i></i><i></i><i></i></div>
+                    <div class="scan"></div><b>✓</b></div>
+            </div>
+            <h1>Перевірка рахунків</h1>
+            <p>Зіставляйте реквізити з оригіналом, перевіряйте суми та знаходьте можливі дублікати.</p>
+        </section>
+        <form @onsubmit="SignIn" @onsubmit:preventDefault>
+            <div class="eyebrow">РОБОЧИЙ ПРОСТІР</div>
+            <h2>Вхід у систему</h2>
+            <label>Логін<input required autocomplete="username" @bind="name" /></label>
+            <label>Пароль<input required type="password" autocomplete="current-password" @bind="password" /></label>
+            @if (error != null) { <p class="error" role="alert">@error</p> }
+            <button class="primary" disabled="@busy">@(busy ? "Вхід…" : "Увійти →")</button>
+        </form>
+    </main>
+}
+else
+{
+    <div class="shell">
+        <aside>
+            <div class="brand"><span class="logo">✓</span>InvoiceValidation</div>
+            <label>ОБЛАСТЬ ДОСТУПУ
+                <select aria-label="Область доступу" @bind="scopeId" @bind:after="Reset">
+                @foreach (var s in session.Scopes) { <option value="@s.Id">@s.Name</option> }
+                </select>
+            </label>
+            @if (scope != null)
+            {
+                <nav>
+                    @if (Can("ViewDocuments"))
+                    {
+                        <button class="@(!admin ? "active" : "")" @onclick="Reset"><span>▤</span>Рахунки</button>
+                    }
+                    @if (Can("ManageProfiles"))
+                    {
+                        <button class="@(admin ? "active" : "")" @onclick="() => admin = true"><span>⚙</span>Керування</button>
+                    }
+                </nav>
+            }
+            <div class="account"><strong>@session.UserName</strong><small>@string.Join(" · ", scope?.Roles.Select(Label) ?? [])</small>
+                <button @onclick="Logout">Вийти ↗</button></div>
+        </aside>
+        <main class="workspace">
+            @if (error != null) { <p class="error" role="alert">@error</p> }
+            @if (scope == null)
+            {
+                <h1>Область не призначено</h1><p>Зверніться до адміністратора, щоб отримати доступ.</p>
+            }
+            else if (admin) { <AdminPanel @key="scopeId" Scope="scope"/> }
+            else if (selected != null)
+            {
+                <InvoiceDetail @key="selected.Id" Scope="scope" Row="selected" Back="Reset" Open="Open"/>
+            }
+            else { <Register @key="scopeId" Scope="scope" Open="Open"/> }
+        </main>
+    </div>
+}
+
+@code {
+    SessionDto? session;
+    Guid scopeId;
+    ScopeDto? scope => session?.Scopes.FirstOrDefault(s => s.Id == scopeId);
+    InvoiceRow? selected;
+    bool admin, busy, loading = true;
+    string name = "", password = "";
+    string? error;
+    bool Can(string permission) => scope?.Permissions.Contains(permission) == true;
+    void Reset() { selected = null; admin = !Can("ViewDocuments") && Can("ManageProfiles"); }
+    void Open(InvoiceRow row) => selected = row;
+    void Expire() { session = null; _ = InvokeAsync(StateHasChanged); }
+    protected override async Task OnInitializedAsync()
+    {
+        Api.SessionEnded += Expire;
+        try { await Load(); } catch (InvalidOperationException) { }
+        catch (Exception) { error = "API недоступний."; }
+        finally { loading = false; }
+    }
+    async Task Load()
+    {
+        session = await Api.Get<SessionDto>("auth/me");
+        scopeId = session?.Scopes.FirstOrDefault()?.Id ?? Guid.Empty;
+        Reset();
+    }
+    async Task SignIn()
+    {
+        busy = true; error = null;
+        try { await Api.Post("auth/login", new LoginRequest { UserName = name, Password = password }); await Load(); }
+        catch (Exception ex) { error = ex.Message; }
+        finally { password = ""; busy = false; }
+    }
+    async Task Logout()
+    {
+        try { await Api.Post("auth/logout"); session = null; error = null; }
+        catch (Exception ex) { error = ex.Message; }
+    }
+    public void Dispose() => Api.SessionEnded -= Expire;
+}

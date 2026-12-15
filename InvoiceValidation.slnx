@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/InvoiceValidation.Api/InvoiceValidation.Api.csproj" />
+    <Project Path="src/InvoiceValidation.Application/InvoiceValidation.Application.csproj" />
+    <Project Path="src/InvoiceValidation.Contracts/InvoiceValidation.Contracts.csproj" />
+    <Project Path="src/InvoiceValidation.Domain/InvoiceValidation.Domain.csproj" />
+    <Project Path="src/InvoiceValidation.Infrastructure/InvoiceValidation.Infrastructure.csproj" />
+    <Project Path="src/InvoiceValidation.Web/InvoiceValidation.Web.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,80 @@
+<fieldset disabled="@(!Editable)">
+<div class="grid">
+<label>Тип документа<select @bind="Model.DocumentType"><option value="">Невідомо</option><option value="Invoice">Рахунок</option><option value="CreditNote">Коригування</option></select></label>
+<label>Номер<input  @bind="Model.InvoiceNumber"/></label>
+<label>Дата<input type="date" @bind="Model.InvoiceDate"/></label>
+<label>Валюта<input  @bind="Model.Currency"/></label>
+<label>Постачальник<input  @bind="Model.SupplierName"/></label>
+<label>Податковий номер<input  @bind="Model.SupplierTaxId"/></label>
+</div>
+<label class="check"><input type="checkbox" @bind="Model.ConfirmSupplierTaxId"/>Ідентифікатор постачальника перевірено</label>
+<h3>Фінансові підсумки</h3>
+<div class="grid">
+<label>Нетто<input type="number" step="any" @bind="Model.Net"/></label>
+<label>ПДВ<input type="number" step="any" @bind="Model.Tax"/></label>
+<label>Брутто<input type="number" step="any" @bind="Model.Gross"/></label>
+<label>До сплати<input type="number" step="any" @bind="Model.Payable"/></label>
+<label>Знижка<input type="number" step="any" @bind="Model.Allowance"/></label>
+<label>Нарахування<input type="number" step="any" @bind="Model.Charge"/></label>
+<label>Аванс<input type="number" step="any" @bind="Model.Prepaid"/></label>
+<label>Округлення<input type="number" step="any" @bind="Model.Rounding"/></label>
+</div>
+<details><summary>Сторони та період</summary><div class="grid">
+<label>Адреса постачальника<input  @bind="Model.SupplierAddress"/></label>
+<label>Покупець<input  @bind="Model.BuyerName"/></label>
+<label>Податковий номер покупця<input  @bind="Model.BuyerTaxId"/></label>
+<label>Адреса покупця<input  @bind="Model.BuyerAddress"/></label>
+<label>Початок послуг<input type="date" @bind="Model.ServiceFrom"/></label>
+<label>Кінець послуг<input type="date" @bind="Model.ServiceTo"/></label>
+</div></details>
+<details><summary>Позиції · @Model.Lines.Count</summary>
+@foreach (var line in Model.Lines)
+{
+    <article @key="line"><div class="grid">
+    <label>№<input type="number" step="any" @bind="line.LineNo"/></label>
+<label>Опис<input  @bind="line.Description"/></label>
+<label>Кількість<input type="number" step="any" @bind="line.Quantity"/></label>
+<label>Ціна<input type="number" step="any" @bind="line.Price"/></label>
+<label>Базова кількість<input type="number" step="any" @bind="line.PriceBaseQty"/></label>
+<label>Знижка<input type="number" step="any" @bind="line.Allowance"/></label>
+<label>Нарахування<input type="number" step="any" @bind="line.Charge"/></label>
+<label>Нетто<input type="number" step="any" @bind="line.Net"/></label>
+<label>ПДВ<input type="number" step="any" @bind="line.Tax"/></label>
+<label>Ставка, %<input type="number" step="any" @bind="line.RatePercent"/></label>
+<label>Категорія<input  @bind="line.Category"/></label>
+    </div>
+    @if (Editable) { <button type="button" @onclick="() => Model.Lines.Remove(line)">Вилучити</button> }
+    </article>
+}
+@if (Editable) { <button type="button" @onclick="AddLine">＋ Позиція</button> }
+</details>
+<details><summary>Податкові групи · @Model.TaxGroups.Count</summary>
+@foreach (var group in Model.TaxGroups)
+{
+    <article @key="group"><div class="grid">
+    <label>Категорія<input  @bind="group.Category"/></label>
+<label>Ставка, %<input type="number" step="any" @bind="group.RatePercent"/></label>
+<label>База<input type="number" step="any" @bind="group.TaxableBase"/></label>
+<label>ПДВ<input type="number" step="any" @bind="group.Tax"/></label>
+<label>Розподілена знижка<input type="number" step="any" @bind="group.AllocatedAllowance"/></label>
+<label>Розподілене нарахування<input type="number" step="any" @bind="group.AllocatedCharge"/></label>
+    </div>
+    @if (Editable) { <button type="button" @onclick="() => Model.TaxGroups.Remove(group)">Вилучити</button> }
+    </article>
+}
+@if (Editable) { <button type="button" @onclick="() => Model.TaxGroups.Add(new())">＋ Група</button> }
+</details>
+<details><summary>Повнота даних</summary>
+
+<label class="check"><input type="checkbox" @bind="Model.LinesComplete"/>Усі позиції</label>
+<label class="check"><input type="checkbox" @bind="Model.AdjustmentsComplete"/>Усі коригування</label>
+<label class="check"><input type="checkbox" @bind="Model.TaxGroupsComplete"/>Усі податкові групи</label>
+<label class="check"><input type="checkbox" @bind="Model.AllocationComplete"/>Розподіл за групами завершено</label>
+</details>
+</fieldset>
+
+@code {
+    [Parameter, EditorRequired] public InvoiceForm Model { get; set; } = null!;
+    [Parameter] public bool Editable { get; set; }
+    void AddLine() => Model.Lines.Add(new() { LineNo = Model.Lines.Select(l => l.LineNo).DefaultIfEmpty(0).Max() + 1 });
+}

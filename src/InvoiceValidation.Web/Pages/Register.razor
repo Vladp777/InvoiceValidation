@@ -1,0 +1,119 @@
+@inject WorkspaceClient Api
+@implements IDisposable
+<header><div><div class="eyebrow">РЕЄСТР ДОКУМЕНТІВ</div><h1>Рахунки <small>@list.Total</small></h1></div>
+    <label class="primary upload">＋ Завантажити рахунок
+        <InputFile @key="picker" OnChange="Upload" accept=".pdf,.jpg,.jpeg,.png" disabled="@busy" />
+    </label>
+</header>
+@if (busy) { <p class="notice">Завантажуємо оригінал…</p> }
+@if (error != null) { <p class="error" role="alert">@error</p> }
+<form class="filters" @onsubmit="Search" @onsubmit:preventDefault>
+    <label>Номер<input @bind="number" placeholder="№ рахунка"/></label>
+    <label>Постачальник<input @bind="supplier" placeholder="Назва компанії"/></label>
+    <label>Дата від<input type="date" @bind="from"/></label><label>До<input type="date" @bind="to"/></label>
+    <label>Обробка<select @bind="state"><option value="">Усі стани</option>
+        @foreach (var s in states) { <option value="@s">@Label(s)</option> }
+    </select></label>
+    <button class="primary">Знайти</button><button type="button" @onclick="Clear">Скинути</button>
+</form>
+<section class="panel tablewrap">
+    @if (list.Items.Length == 0)
+    {
+        <div class="empty"><div class="emptyicon">▤</div><h2>@(filtered ? "Нічого не знайдено" : "Додайте перший рахунок")</h2>
+        <p>@(filtered ? "Змініть умови пошуку." : "PDF до 20 сторінок, PNG або JPEG · до 20 МіБ")</p></div>
+    }
+    else
+    {
+        <table><thead><tr><th>Рахунок</th><th>Постачальник</th><th>Дата рахунка</th><th class="right">Брутто</th><th>Обробка</th><th>Перевірка</th><th></th></tr></thead>
+        <tbody>
+        @foreach (var row in list.Items)
+        {
+            <tr class="selectable" @onclick="() => Open.InvokeAsync(row)">
+                <td><button class="text">@((row.Number ?? row.Name))</button>
+                    <small>@row.CreatedAt.ToLocalTime().ToString("dd.MM.yyyy · HH:mm")</small></td>
+                <td>@(row.Supplier ?? "—")</td><td>@(row.Date?.ToString("dd.MM.yyyy") ?? "—")</td>
+                <td class="right amount">@(row.Gross?.ToString("N2") ?? "—") @row.Currency</td>
+                <td><span class="pill @row.JobState">@Label(row.JobState)</span></td>
+                <td><span class="pill @row.Status">@Label(row.Status)</span></td><td>→</td>
+            </tr>
+        }
+        </tbody></table>
+    }
+</section>
+<footer><span>Оновлення кожні 4 с</span><div class="actions">
+    <button disabled="@(page == 1)" @onclick="() => Move(-1)">←</button>
+    <span>Сторінка @(page)</span><button disabled="@(page * InvoicePage.PageSize >= list.Total)" @onclick="() => Move(1)">→</button>
+</div></footer>
+
+@code {
+    [Parameter, EditorRequired] public ScopeDto Scope { get; set; } = null!;
+    [Parameter] public EventCallback<InvoiceRow> Open { get; set; }
+    string root => $"scopes/{Scope.Id}/documents";
+    readonly string[] states = ["Queued", "Running", "Succeeded", "Failed"];
+    readonly CancellationTokenSource cancel = new();
+    InvoicePage list = new([], 0);
+    string number = "", supplier = "", state = "", query = "";
+    DateOnly? from, to;
+    int page = 1, picker, generation;
+    bool filtered, busy;
+    string? error;
+    string? lastHash;
+    Guid key;
+    protected override async Task OnInitializedAsync() { await Refresh(); _ = Poll(); }
+    async Task Poll()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(4));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancel.Token))
+                if (!busy) { await Refresh(); await InvokeAsync(StateHasChanged); }
+        }
+        catch (OperationCanceledException) { }
+    }
+    async Task Refresh()
+    {
+        var n = ++generation;
+        try
+        {
+            var result = await Api.Get<InvoicePage>($"{root}?page={page}{query}", cancel.Token);
+            if (result != null && n == generation) list = result;
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        catch (Exception e) { error = e.Message; }
+    }
+    async Task Move(int delta) { page += delta; await Refresh(); }
+    async Task Search()
+    {
+        error = null; page = 1;
+        filtered = number.Length + supplier.Length + state.Length > 0 || from != null || to != null;
+        query = $"&number={Uri.EscapeDataString(number)}&supplier={Uri.EscapeDataString(supplier)}&state={state}";
+        if (from != null) query += $"&from={from:yyyy-MM-dd}";
+        if (to != null) query += $"&to={to:yyyy-MM-dd}";
+        await Refresh();
+    }
+    async Task Clear() { number = supplier = state = ""; from = to = null; await Search(); }
+    async Task Upload(InputFileChangeEventArgs e)
+    {
+        error = null; busy = true;
+        try
+        {
+            var file = e.File;
+            const int max = 20 * 1024 * 1024;
+            if (file.Size is <= 0 or > max) throw new InvalidOperationException("Оберіть непорожній файл до 20 МіБ.");
+            var bytes = new byte[(int)file.Size];
+            await using (var stream = file.OpenReadStream(max)) await stream.ReadExactlyAsync(bytes);
+            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+            if (hash != lastHash) { key = Guid.NewGuid(); lastHash = hash; }
+            using var form = new MultipartFormDataContent();
+            var part = new ByteArrayContent(bytes);
+            part.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(file.ContentType);
+            form.Add(part, "file", file.Name);
+            await Api.Upload(root, key, form);
+            lastHash = null;
+            await Clear();
+        }
+        catch (Exception ex) { error = ex.Message; }
+        finally { picker++; busy = false; }
+    }
+    public void Dispose() { cancel.Cancel(); cancel.Dispose(); }
+}
